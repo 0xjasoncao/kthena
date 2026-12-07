@@ -274,12 +274,16 @@ func (t *KVCacheAware) startMemoryMode(store datastore.Store, args KVCacheAwareA
 	}
 	subscriber := newKVEventSubscriber(store, t.memoryIndex, t.BuildContext.Profile, routerID, runtimePort)
 	ctx, cancel := context.WithCancel(context.Background())
-	unregister := store.RegisterCallback("Pod", subscriber.onPodEvent)
+	// Wake on Pod lifecycle and ModelServer changes (pod membership and
+	// SchedulerProfile references) instead of waiting for the resync.
+	unregisterPod := store.RegisterCallback("Pod", subscriber.onStoreEvent)
+	unregisterModelServer := store.RegisterCallback("ModelServer", subscriber.onStoreEvent)
 	go subscriber.run(ctx)
 	go t.memoryIndex.runGC(ctx, kvCacheGCInterval, func() map[string]int64 { return liveOwners(store) })
 	t.modeStop = func() {
 		cancel()
-		unregister()
+		unregisterPod()
+		unregisterModelServer()
 	}
 	klog.Infof("KVCacheAware: memory mode active, routerID=%s, runtimePort=%d, maxBlocksPerPod=%d",
 		routerID, runtimePort, t.memoryIndex.maxBlocksPerOwner)
