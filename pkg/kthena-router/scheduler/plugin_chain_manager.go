@@ -34,6 +34,7 @@ import (
 
 	aiv1alpha1 "github.com/volcano-sh/kthena/pkg/apis/networking/v1alpha1"
 	"github.com/volcano-sh/kthena/pkg/kthena-router/datastore"
+	"github.com/volcano-sh/kthena/pkg/kthena-router/metrics"
 	"github.com/volcano-sh/kthena/pkg/kthena-router/scheduler/framework"
 	"github.com/volcano-sh/kthena/pkg/kthena-router/scheduler/plugins"
 	"github.com/volcano-sh/kthena/pkg/kthena-router/scheduler/plugins/conf"
@@ -337,10 +338,12 @@ func (p *profileChainManager) buildAndCommit(key types.NamespacedName, profile *
 	}
 
 	if err != nil {
+		metrics.DefaultMetrics.RecordSchedulerChainBuild(metrics.ChainScopeProfile, metrics.ChainBuildFailure)
 		klog.Warningf("SchedulerPluginChain %s: failed to build plugin chain: %v", key.String(), err)
 		p.notifyStatusNotify(key)
 		return
 	}
+	metrics.DefaultMetrics.RecordSchedulerChainBuild(metrics.ChainScopeProfile, metrics.ChainBuildSuccess)
 	klog.Infof("SchedulerPluginChain %s: chain built (filters: [%s], scores: [%s])",
 		key.String(), pluginNames(chain.filters), scorePluginNames(chain.scores))
 	p.notifyStatusNotify(key)
@@ -479,7 +482,7 @@ type configChainManager struct {
 // the router config file at path changes; the watcher stops when ctx is done.
 func (c *configChainManager) StartConfigReload(ctx context.Context, path string) {
 	watcher := conf.NewWatcher(path, configReloadPeriod)
-	watcher.Register(c.ReconcileGlobalChain)
+	watcher.Register(c.reconcileGlobalChain)
 	go watcher.Run(ctx)
 }
 
@@ -493,11 +496,11 @@ func (c *configChainManager) acquire() *PluginChain {
 	return c.chain
 }
 
-// ReconcileGlobalChain rebuilds the global chain from cfg's scheduler
+// reconcileGlobalChain rebuilds the global chain from cfg's scheduler
 // section, keeping the serving chain when unchanged or on failure. Registered
 // with the router config watcher by the server, which owns the watcher's
 // lifecycle.
-func (c *configChainManager) ReconcileGlobalChain(cfg *conf.RouterConfiguration) {
+func (c *configChainManager) reconcileGlobalChain(cfg *conf.RouterConfiguration) {
 	if cfg == nil {
 		klog.Error("SchedulerPluginChain global: reloaded config is nil, keeping the serving chain")
 		return
@@ -512,14 +515,17 @@ func (c *configChainManager) ReconcileGlobalChain(cfg *conf.RouterConfiguration)
 
 	scorePluginMap, filterPlugins, pluginsArgMap, err := conf.LoadSchedulerConfig(&cfg.Scheduler)
 	if err != nil {
+		metrics.DefaultMetrics.RecordSchedulerChainBuild(metrics.ChainScopeGlobal, metrics.ChainBuildFailure)
 		klog.Errorf("SchedulerPluginChain global: failed to load scheduler config: %v; keeping the serving chain", err)
 		return
 	}
 	chain, err := buildGlobalPluginChain(c.store, scorePluginMap, filterPlugins, pluginsArgMap)
 	if err != nil {
+		metrics.DefaultMetrics.RecordSchedulerChainBuild(metrics.ChainScopeGlobal, metrics.ChainBuildFailure)
 		klog.Errorf("SchedulerPluginChain global: failed to build plugin chain: %v; keeping the serving chain", err)
 		return
 	}
+	metrics.DefaultMetrics.RecordSchedulerChainBuild(metrics.ChainScopeGlobal, metrics.ChainBuildSuccess)
 
 	c.mu.Lock()
 	retired := c.chain
